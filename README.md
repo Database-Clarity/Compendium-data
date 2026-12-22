@@ -31,6 +31,9 @@ recover the continuation rows. The sharp-shrink guard remains a safety net.
 When a tab loses more than a fifth of its rows, or is gone, every kind of run reads the
 sheet up to three times. After that it refuses the sheet, names each tab with its old and
 new row counts at the top of the run's page, and leaves the last good data online.
+The run then ends red. Only a run by GitHub's own schedule ends green, if another
+scheduled refresh succeeded within 24 hours. A tab that arrives with no rows at all
+stops the run at the first read.
 
 ## Updating the parser
 
@@ -40,9 +43,10 @@ From a reviewed, committed editor checkout, with dependencies restored:
 npm exec esbuild -- scripts\compendium\parser-entry.ts --bundle --platform=node --format=esm --legal-comments=inline --outfile=scripts\compendium\dist\parser.mjs
 ```
 
-Copy the result and `runner.mjs` into the data repository; record the exact editor
-commit in `parser-source.txt`. Copy this workflow to
-`.github/workflows/compendium.yml`. Review, test and explicitly approve publishing
+Copy only the resulting `parser.mjs` into this repository, and record the exact editor
+commit in `parser-source.txt`. This repository is the source of `runner.mjs` and the
+workflow: the copies in the editor's `scripts/compendium` are older, so never copy them
+here. Review, test and explicitly approve publishing
 that commit separately from editor integration. The published runner needs only
 Node 24: no install, npm credentials or runtime dependencies.
 `parser-source.txt` identifies the upstream bundle's base commit. This repository
