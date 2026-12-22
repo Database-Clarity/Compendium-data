@@ -5,7 +5,8 @@ That repository's default `main` branch holds `runner.mjs`, bundled `parser.mjs`
 this README, `parser-source.txt`, `compendium.json`, and
 `.github/workflows/compendium.yml`. It does not touch the live description database.
 
-The Action runs daily at 05:17 UTC and on demand. GitHub schedules can be delayed.
+The Action runs hourly and on demand. GitHub delays or skips many scheduled runs, so
+the editor's API Worker starts it every hour as well (a `workflow_dispatch` run).
 The runner fetches the Landing htmlview to discover all tabs, then parses each
 tracked tab using the editor core parser. Tab names containing literal uppercase
 `OLD` are excluded case-sensitively; `Old` and `old` remain eligible.
@@ -27,6 +28,10 @@ occupancy and keeping the original row headers, styles, and coordinates.
 The HTML already contains the full tab; retrying the first table alone cannot
 recover the continuation rows. The sharp-shrink guard remains a safety net.
 
+When a tab loses more than a fifth of its rows, or is gone, every kind of run reads the
+sheet up to three times. After that it refuses the sheet, names each tab with its old and
+new row counts at the top of the run's page, and leaves the last good data online.
+
 ## Updating the parser
 
 From a reviewed, committed editor checkout, with dependencies restored:
@@ -41,8 +46,12 @@ commit in `parser-source.txt`. Copy this workflow to
 that commit separately from editor integration. The published runner needs only
 Node 24: no install, npm credentials or runtime dependencies.
 `parser-source.txt` identifies the upstream bundle's base commit. This repository
-also patches `parseCompendiumGrid` to read `grid-chunk` continuation tables;
-preserve that patch when regenerating until it is included in the editor core.
+also patches the bundle: `parseCompendiumGrid` reads `grid-chunk` continuation tables
+(in the editor core since f2ea30f9), and the style code reads each CSS selector and each
+ancestor's style once (`simpleSelector` to `matchingRules`, and `styleOf`). Preserve
+the second patch when regenerating until it is included in the editor core.
+
+Test with `node --test`.
 
 ```powershell
 node runner.mjs compendium.json

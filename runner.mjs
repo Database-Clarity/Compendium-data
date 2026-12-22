@@ -33,13 +33,20 @@ export function shrunkTabs(previous, sheets) {
     if (old.rows.length < shrinkMinRows) continue;
     const rows = byGid.get(old.gid) ?? byName.get(old.name) ?? 0;
     if (rows < old.rows.length * (1 - shrinkMaxLoss)) {
-      shrunk.push(`${old.name} ${old.rows.length}→${rows}`);
+      shrunk.push(`${old.name} (${old.rows.length} rows before, ${rows || 'gone'} now)`);
     }
   }
   return shrunk;
 }
+/** Shows the refusal at the top of the run's page, where it can be read without the log. */
+function annotate(message) {
+  if (process.env.GITHUB_ACTIONS !== 'true') return;
+  const text = message.replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
+  console.log(`::error title=Compendium sheet refused::${text}`);
+}
 const goodArtifact = 'compendium-refresh-good';
 const captureDir = join(process.env.RUNNER_TEMP ?? tmpdir(), 'compendium-refresh');
+const parallelDownloads = 4;
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // Only completed, successful scheduled runs with a full parse reset the 24-hour clock.
@@ -53,9 +60,6 @@ export async function hasRecentGoodRefresh(now, api = githubApi) {
     if (String(run.id) === process.env.GITHUB_RUN_ID || new Date(run.created_at).getTime() <= new Date(cutoff).getTime()) continue;
     const { artifacts } = await api(`/actions/runs/${run.id}/artifacts?per_page=100`);
     if (artifacts.some((artifact) => artifact.name === goodArtifact && !artifact.expired)) return true;
-    // Before captures were introduced, this exact runner failed on every rejected parse.
-    const file = await api(`/contents/runner.mjs?ref=${encodeURIComponent(run.head_sha)}`);
-    if (file.sha === '0cc4081c904a58144681bb9a3fb065d3465cef31') return true;
   }
   return false;
 }
@@ -101,13 +105,14 @@ export async function buildCompendium({
       return html;
     };
     const tabs = parser.parseCompendiumTabs(await download(source));
+    const pages = [];
+    for (let start = 0; start < tabs.length; start += parallelDownloads) {
+      pages.push(...await Promise.all(tabs.slice(start, start + parallelDownloads).map(({ gid }) =>
+        download(`${source}/sheet?headers=true&gid=${encodeURIComponent(gid)}`))));
+    }
     const sheets = [];
-    for (const tab of tabs) {
-      const sheet = parser.parseCompendiumSheet(
-        await download(`${source}/sheet?headers=true&gid=${encodeURIComponent(tab.gid)}`),
-        tab.gid,
-        tab.name,
-      );
+    for (const [index, tab] of tabs.entries()) {
+      const sheet = parser.parseCompendiumSheet(pages[index], tab.gid, tab.name);
       if (!sheet.rows.length && tab.name !== 'Landing') {
         throw new Error(
           `Compendium ${tab.name} has no parsed rows; refusing to publish incomplete data`,
@@ -123,22 +128,22 @@ export async function buildCompendium({
         previous: (previous?.tabs ?? []).map(({ gid, name, rows }) => ({ gid, name, rows: rows.length })),
         parsed: sheets.map(({ gid, name, rows }) => ({ gid, name, rows: rows.length })),
       } });
-      if (scheduled) {
-        console.warn(`Compendium snapshot rejected, attempt ${attempt}/3 (${shrunk.join(', ')})`);
-        if (attempt < 3) {
-          await sleep(attempt * 5000);
-          continue;
-        }
-        if (await recentGood(now)) {
-          console.info(`Compendium keeping last good data (${shrunk.join(', ')}); full refresh succeeded within 24 hours`);
-          return { changed: false, data: previous, rejected: true };
-        }
-        throw new Error(`Compendium has no good refresh within 24 hours (${shrunk.join(', ')}); keeping last good data`);
+      if (attempt < 3) {
+        console.warn(`Compendium read ${attempt} of 3 came back short, reading again: ${shrunk.join(', ')}`);
+        await sleep(attempt * 5000);
+        continue;
       }
-      throw new Error(
-        `Compendium tabs shrank sharply (${shrunk.join(', ')}); keeping the last good data. ` +
-          'Re-run the workflow manually with allow_shrink enabled (COMPENDIUM_ALLOW_SHRINK=1) if this is deliberate',
-      );
+      const message =
+        `The sheet was refused after 3 reads, because these tabs lost more than a fifth of their rows or are gone: ${shrunk.join(', ')}. ` +
+        'The last good data stays online. If this was on purpose, start this workflow by hand with allow_shrink on.';
+      annotate(message);
+      // The editor counts a green run started by hand, or by our server, as a good import, so only
+      // GitHub's own schedule may end green after a refusal.
+      if (scheduled && await recentGood(now)) {
+        console.info(`${message} A full refresh succeeded within 24 hours.`);
+        return { changed: false, data: previous, rejected: true };
+      }
+      throw new Error(message);
     }
     if (previous && parser.stableStringify(previous.tabs) === parser.stableStringify(next.tabs)) {
       return { changed: false, data: previous };
