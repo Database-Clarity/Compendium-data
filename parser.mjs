@@ -8266,29 +8266,41 @@ function declarations(css) {
 function cssRules(css) {
   return [...css.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^{}]*)\}/g)].flatMap(
     ([, selectors, body]) => selectors.split(",").map((selector) => ({
-      selector: selector.trim(),
+      parts: selector.trim().split(/\s+/).map(simpleSelector),
       declarations: declarations(body),
       weight: (selector.match(/#/g)?.length ?? 0) * 100 + (selector.match(/\./g)?.length ?? 0) * 10 + (selector.match(/(?:^|\s)[a-z]+/gi)?.length ?? 0)
     }))
   ).sort((a, b) => a.weight - b.weight);
 }
-function simpleMatch(node2, selector) {
-  if (!/^(?:[a-z][\w-]*|\*)?(?:[.#][\w-]+)*$/i.test(selector)) return false;
-  const tag = /^[a-z][\w-]*/i.exec(selector)?.[0];
-  if (tag && node2.tagName !== tag.toLowerCase()) return false;
-  return [...selector.matchAll(/([.#])([\w-]+)/g)].every(
-    ([, kind, value]) => kind === "#" ? attr(node2, "id") === value : attr(node2, "class").split(/\s+/).includes(value)
-  );
+function simpleSelector(selector) {
+  if (!/^(?:[a-z][\w-]*|\*)?(?:[.#][\w-]+)*$/i.test(selector)) return void 0;
+  const names = [...selector.matchAll(/([.#])([\w-]+)/g)];
+  return {
+    tag: /^[a-z][\w-]*/i.exec(selector)?.[0].toLowerCase(),
+    ids: names.filter(([, kind]) => kind === "#").map(([, , value]) => value),
+    classes: names.filter(([, kind]) => kind === ".").map(([, , value]) => value)
+  };
 }
-function matches(node2, selector) {
-  const parts = selector.split(/\s+/);
-  if (!simpleMatch(node2, parts.pop() ?? "")) return false;
+function classNames(node2) {
+  return attr(node2, "class").split(/\s+/);
+}
+function simpleMatch(node2, classes, part) {
+  return !!part && (!part.tag || node2.tagName === part.tag) && part.ids.every((id) => attr(node2, "id") === id) && part.classes.every((name) => classes.includes(name));
+}
+function ancestorsMatch(node2, parts) {
+  let left = parts.length - 1;
   let parent = node2.parentNode;
-  while (parts.length && parent) {
-    if ("tagName" in parent && simpleMatch(parent, parts.at(-1))) parts.pop();
+  while (left && parent) {
+    if ("tagName" in parent && simpleMatch(parent, classNames(parent), parts[left - 1])) left--;
     parent = "parentNode" in parent ? parent.parentNode : null;
   }
-  return !parts.length;
+  return !left;
+}
+function matchingRules(node2, rules) {
+  const classes = classNames(node2);
+  return rules.filter(
+    ({ parts }) => simpleMatch(node2, classes, parts.at(-1)) && ancestorsMatch(node2, parts)
+  );
 }
 function colour(value) {
   const variable = /^var\(--[^,]+,\s*(.+)\)$/.exec(value);
@@ -8355,8 +8367,7 @@ function resolveStyle(node2, parent, rules) {
   if (["i", "em"].includes(node2.tagName)) style.italic = true;
   if (node2.tagName === "u") style.underline = true;
   if (["s", "strike", "del"].includes(node2.tagName)) style.strike = true;
-  for (const rule of rules)
-    if (matches(node2, rule.selector)) style = apply(style, rule.declarations);
+  for (const rule of matchingRules(node2, rules)) style = apply(style, rule.declarations);
   return apply(style, declarations(attr(node2, "style")));
 }
 function resolveBackground(node2, rules) {
@@ -8367,7 +8378,7 @@ function resolveBackground(node2, rules) {
     const resolved = colour(value);
     background = resolved?.length === 7 ? resolved : void 0;
   };
-  for (const rule of rules) if (matches(node2, rule.selector)) take(rule.declarations);
+  for (const rule of matchingRules(node2, rules)) take(rule.declarations);
   take(declarations(attr(node2, "style")));
   return background;
 }
@@ -28225,19 +28236,17 @@ function parseCompendiumGrid(html) {
     if (node2.tagName === "br") return [{ ...style, text: "\n" }];
     return node2.childNodes.flatMap((child) => runs(child, style));
   }
+  // The cells of a row share their ancestors, so each ancestor's style is worked out once.
+  const styles = /* @__PURE__ */ new Map();
+  function styleOf(node2) {
+    if (!node2 || !("tagName" in node2)) return {};
+    let style = styles.get(node2);
+    if (!style) styles.set(node2, style = resolveStyle(node2, styleOf(node2.parentNode), rules));
+    return style;
+  }
   function cell(element) {
-    const ancestors = [];
-    let parent = element.parentNode;
-    while (parent) {
-      if ("tagName" in parent) ancestors.unshift(parent);
-      parent = "parentNode" in parent ? parent.parentNode : null;
-    }
-    const inherited = ancestors.reduce(
-      (style, ancestor) => resolveStyle(ancestor, style, rules),
-      {}
-    );
     return withBackground(
-      normaliseRuns(runs(element, inherited)),
+      normaliseRuns(runs(element, styleOf(element.parentNode))),
       resolveBackground(element, rules)
     );
   }
